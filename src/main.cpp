@@ -373,8 +373,10 @@ class $modify(IDFinderEditor, EditorUI) {
             auto anchor = convertToNodeSpace(undo->convertToWorldSpace({center.width, center.height}));
             // Leave room directly below Undo for the Group Variables button.
             float offset = anchor.x + 58.f <= size.width ? 25.f : -25.f;
-            position = {std::clamp(anchor.x + offset, 38.f, std::max(38.f, size.width - 38.f)),
-                        anchor.y - 24.f};
+            position = CCPoint{
+                std::clamp(anchor.x + offset, 38.f, std::max(38.f, size.width - 38.f)),
+                anchor.y - 24.f
+            };
         }
         m_fields->dock->setPosition(position);
         m_fields->dock->setVisible(!m_uiHidden && !m_isPaused &&
