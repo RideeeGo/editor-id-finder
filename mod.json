@@ -1,0 +1,9 @@
+{
+  "geode": "6.1.0",
+  "gd": { "win": "2.2091" },
+  "id": "rideeego.editor-id-finder",
+  "name": "Editor ID Finder",
+  "version": "1.0.0",
+  "developer": "RideeeGo",
+  "description": "Find Group and Item IDs in the editor and trace group connections with right-angle arrows."
+}
