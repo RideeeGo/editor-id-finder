@@ -16,10 +16,10 @@
 
 #include <algorithm>
 #include <charconv>
-#include <cmath>
 #include <optional>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -124,21 +124,16 @@ bool matchesGroup(GameObject* object, int id) {
     return match;
 }
 
-void drawArrow(CCDrawNode* draw, CCPoint from, CCPoint to, CCRect view, float scale) {
-    // The elbow shares X with the destination and Y with the trigger.
+void drawArrow(CCDrawNode* draw, CCPoint from, CCPoint to, float scale) {
+    if (from.equals(to)) return;
     CCPoint elbow{to.x, from.y};
     auto line = [&](CCPoint a, CCPoint b) {
-        float left = std::min(a.x, b.x);
-        float right = std::max(a.x, b.x);
-        float bottom = std::min(a.y, b.y);
-        float top = std::max(a.y, b.y);
-        if (right < view.getMinX() || left > view.getMaxX() ||
-            top < view.getMinY() || bottom > view.getMaxY() || a.equals(b)) return;
-        draw->drawSegment(a, b, 0.7f / scale, {0.20f, 0.90f, 1.f, 0.70f});
+        if (!a.equals(b)) {
+            draw->drawSegment(a, b, 0.7f / scale, {0.20f, 0.90f, 1.f, 0.70f});
+        }
     };
     line(from, elbow);
     line(elbow, to);
-    if (!view.containsPoint(to) || from.equals(to)) return;
 
     CCPoint lastStart = elbow.equals(to) ? from : elbow;
     CCPoint delta = to - lastStart;
@@ -182,75 +177,58 @@ class $modify(IDConnectionLayer, LevelEditorLayer) {
     }
 
     void redrawConnections() {
-        if (!m_fields->arrows) {
-            m_fields->arrows = CCDrawNode::create();
-            m_fields->arrows->setID("connection-arrows"_spr);
-            m_objectLayer->addChild(m_fields->arrows, 10000);
+        if (m_fields->arrows) m_fields->arrows->clear();
+        auto* selection = m_editorUI ? m_editorUI->getSelectedObjects() : nullptr;
+        if (!selection || selection->count() == 0) return;
+
+        std::unordered_set<GameObject*> selected;
+        std::unordered_map<int, std::vector<GameObject*>> selectedMembers;
+        std::unordered_map<int, std::vector<GameObject*>> targetMembers;
+        for (auto* object : CCArrayExt<GameObject*>(selection)) {
+            selected.insert(object);
+            forEachGroup(object, [&](int group) { selectedMembers[group].push_back(object); });
+            forEachGroupReference(object, [&](int group) { targetMembers.try_emplace(group); });
         }
-        auto* draw = m_fields->arrows;
-        draw->clear();
-        draw->setVisible(true);
+        if (selectedMembers.empty() && targetMembers.empty()) return;
 
         auto* objects = getAllObjects();
         if (!objects) return;
-        auto size = CCDirector::sharedDirector()->getWinSize();
-        auto a = m_objectLayer->convertToNodeSpace({0.f, 0.f});
-        auto b = m_objectLayer->convertToNodeSpace({size.width, size.height});
-        float scale = size.width / std::max(1.f, std::abs(b.x - a.x));
-        CCRect view{
-            std::min(a.x, b.x), std::min(a.y, b.y),
-            std::abs(b.x - a.x), std::abs(b.y - a.y)
-        };
+        auto* draw = m_fields->arrows;
+        if (!draw) {
+            draw = CCDrawNode::create();
+            draw->setID("connection-arrows"_spr);
+            m_objectLayer->addChild(draw, 10000);
+            m_fields->arrows = draw;
+        }
+        draw->setVisible(true);
 
-        struct Connection {
-            GameObject* source;
-            int group;
-        };
-        std::vector<Connection> connections;
-        struct GroupMembers {
-            std::vector<GameObject*> all;
-            std::vector<GameObject*> onScreen;
-        };
-        std::unordered_map<int, GroupMembers> members;
-        auto visibleLayer = [&](GameObject* object) {
-            return m_currentLayer < 0 || object->m_editorLayer == m_currentLayer ||
-                   object->m_editorLayer2 == m_currentLayer;
-        };
         for (auto* object : CCArrayExt<GameObject*>(objects)) {
-            if (!visibleLayer(object)) continue;
-            auto start = connections.size();
-            forEachGroupReference(object, [&](int group) {
-                auto existing = std::find_if(connections.begin() + start, connections.end(),
-                    [&](Connection const& connection) { return connection.group == group; });
-                if (existing != connections.end()) return;
-                connections.push_back({object, group});
-                members.try_emplace(group);
+            forEachGroup(object, [&](int group) {
+                auto found = targetMembers.find(group);
+                if (found != targetMembers.end()) found->second.push_back(object);
             });
         }
-        if (connections.empty()) return;
 
-        for (auto* object : CCArrayExt<GameObject*>(objects)) {
-            if (!visibleLayer(object)) continue;
-            bool onScreen = view.containsPoint(object->getPosition());
-            forEachGroup(object, [&](int group) {
-                if (auto found = members.find(group); found != members.end()) {
-                    found->second.all.push_back(object);
-                    if (onScreen) found->second.onScreen.push_back(object);
+        // Panning moves the entire drawing with the level. The camera bounds
+        // do not affect which links belong to the selection.
+        auto origin = m_objectLayer->convertToWorldSpace({0.f, 0.f});
+        auto unit = m_objectLayer->convertToWorldSpace({1.f, 0.f});
+        float scale = std::max(.01f, (unit - origin).getLength());
+        for (auto* source : CCArrayExt<GameObject*>(objects)) {
+            bool sourceSelected = selected.contains(source);
+            auto const& members = sourceSelected ? targetMembers : selectedMembers;
+            if (members.empty()) continue;
+
+            std::unordered_set<GameObject*> drawnTargets;
+            forEachGroupReference(source, [&](int group) {
+                auto found = members.find(group);
+                if (found == members.end()) return;
+                for (auto* target : found->second) {
+                    if (target != source && drawnTargets.insert(target).second) {
+                        drawArrow(draw, source->getPosition(), target->getPosition(), scale);
+                    }
                 }
             });
-        }
-        unsigned visibleLinks = 0;
-        for (auto const& [source, group] : connections) {
-            auto from = source->getPosition();
-            auto const& groupMembers = members.at(group);
-            auto const& targets = view.containsPoint(from) ? groupMembers.all : groupMembers.onScreen;
-            for (auto* target : targets) {
-                auto to = target->getPosition();
-                if (source == target || from.equals(to)) continue;
-                if (visibleLinks >= 2000) return;
-                drawArrow(draw, from, to, view, scale);
-                ++visibleLinks;
-            }
         }
     }
 };
@@ -362,10 +340,15 @@ class $modify(IDFinderEditor, EditorUI) {
             dock->addChild(button);
             return button;
         };
-        addButton("Find ID", {0.f, 0.f}, menu_selector(IDFinderEditor::onFinder));
-        m_fields->previous = addButton("<", {-48.f, -22.f}, menu_selector(IDFinderEditor::onStep));
+        auto* icon = ButtonSprite::create("ID", 30, 0, .48f, true);
+        icon->setScale(.72f);
+        auto* finder = CCMenuItemSpriteExtra::create(
+            icon, this, menu_selector(IDFinderEditor::onFinder));
+        finder->setID("find-id-button"_spr);
+        dock->addChild(finder);
+        m_fields->previous = addButton("<", {-28.f, -22.f}, menu_selector(IDFinderEditor::onStep));
         m_fields->previous->setTag(-1);
-        m_fields->next = addButton(">", {48.f, -22.f}, menu_selector(IDFinderEditor::onStep));
+        m_fields->next = addButton(">", {28.f, -22.f}, menu_selector(IDFinderEditor::onStep));
         m_fields->next->setTag(1);
         m_fields->result = CCLabelBMFont::create("", "bigFont.fnt");
         m_fields->result->setScale(.35f);
@@ -384,13 +367,23 @@ class $modify(IDFinderEditor, EditorUI) {
 
     void refreshDock(float) {
         auto size = CCDirector::sharedDirector()->getWinSize();
-        m_fields->dock->setPosition({size.width * .5f, size.height - 34.f});
+        CCPoint position{48.f, size.height - 44.f};
+        if (auto* undo = m_undoBtn; undo && undo->getParent()) {
+            auto center = undo->getContentSize() / 2.f;
+            auto anchor = convertToNodeSpace(undo->convertToWorldSpace({center.width, center.height}));
+            // Leave room directly below Undo for the Group Variables button.
+            float offset = anchor.x + 58.f <= size.width ? 25.f : -25.f;
+            position = {std::clamp(anchor.x + offset, 38.f, std::max(38.f, size.width - 38.f)),
+                        anchor.y - 24.f};
+        }
+        m_fields->dock->setPosition(position);
         m_fields->dock->setVisible(!m_uiHidden && !m_isPaused &&
                                     m_editorLayer->m_playbackMode == PlaybackMode::Not);
     }
 
     void setResult(std::string const& result, bool hasResults) {
         m_fields->result->setString(result.c_str());
+        m_fields->result->setVisible(!result.empty());
         m_fields->previous->setVisible(hasResults);
         m_fields->next->setVisible(hasResults);
     }
@@ -401,7 +394,9 @@ class $modify(IDFinderEditor, EditorUI) {
             [this](bool enabled) {
                 static_cast<IDConnectionLayer*>(m_editorLayer)->setConnections(enabled);
             });
-        if (popup) popup->show();
+        if (!popup) return;
+        setResult("", false);
+        popup->show();
     }
 
     void onStep(CCObject* sender) {
